@@ -1,0 +1,516 @@
+---
+title: "Przewidywanie cen nieruchomości"
+author: "Karolina Kiełt"
+format: html
+editor: visual
+execute:
+  message: false
+  warning: false
+  echo: false
+---
+
+# Opis zbioru badawczego
+
+Zbiór danych **Housing Price Data** pochodzi ze strony kaggle. Ten zbiór danych zawiera różne cechy nieruchomości mieszkalnych wraz z odpowiadającymi im cenami. Zawiera on informacje o 545 nieruchomościach o 13 atrybutach, w tym cena, którą byśmy chcieli przewidywać.
+
+Cechy:
+
+- price: cena nieruchomości – zmienna numeryczna
+
+- area: całkowita powierzchnia nieruchomości w stopach kwadratowych – zmienna numeryczna
+
+- bedrooms: liczba sypialni – zmienna jakościowa, 6 poziomów: 1-6
+
+- bathrooms: liczba łazienek – zmienna jakościowa, 4 poziomy: 1-4
+
+- stories: liczba pięter – zmienna jakościowa, 4 poziomy: 1-4
+
+- mainroad: wskazuje, czy nieruchomość znajduje się przy głównej drodze – zmienna binarna: yes/no
+
+- guestroom: wskazuje, czy nieruchomość ma pokój gościnny – zmienna binarna: yes/no
+
+- basement: wskazuje, czy nieruchomość ma piwnicę – zmienna binarna: yes/no
+
+- hotwaterheating: wskazuje, czy nieruchomość ma ogrzewanie ciepłej wody – zmienna binarna: yes/no
+
+- airconditioning: wskazuje, czy nieruchomość ma klimatyzację – zmienna binarna: yes/no
+
+- parking: liczba miejsc parkingowych dostępnych z nieruchomością – zmienna jakościowa, 4 poziomy: 0-3
+
+- prefarea: wskazuje, czy nieruchomość znajduje się w preferowanym obszarze – zmienna binarna: yes/no
+
+- furnishingstatus: status umeblowania nieruchomości – zmienna jakościowa, 3 poziomy: furnished, semi- furnished, unfurnished
+
+```{r}
+library(tidyverse)
+library(rio)
+library(knitr)
+library(kableExtra)
+library(ggplot2)
+library(gridExtra)
+library(dplyr)
+library(tidyr)
+library(vcd)
+
+dataset <- import("Housing_Price_Data.csv")
+
+dataset[,c(3,4,5,6,7,8,9,10,11,12,13)] <- lapply(dataset[,c(3,4,5,6,7,8,9,10,11,12,13)], factor)
+```
+
+# Cel projektu
+
+Celem jest budowa optymalnego modelu predykcyjnego za pomocą wybranych algorytmów uczenia maszynowego. Jego zadaniem będzie przewidywanie cen mieszkań na podstawie podanych cech.
+
+# Analiza eksploracyjna
+
+## Sprawdzenie braków danych
+
+```{r}
+cat("Ilość braków danych: ", sum(is.na(dataset)))
+```
+
+Zbiór nie zawiera braków danych.
+
+## Statystyki opisowe, wykresy rozkładu
+
+```{r}
+num_summary <- dataset %>%
+  summarise(
+    Min_price = min(price, na.rm = TRUE),
+    `1st Qu._price` = quantile(price, 0.25, na.rm = TRUE),
+    Median_price = median(price, na.rm = TRUE),
+    Mean_price = mean(price, na.rm = TRUE),
+    `3rd Qu._price` = quantile(price, 0.75, na.rm = TRUE),
+    Max_price = max(price, na.rm = TRUE),
+    Min_area = min(area, na.rm = TRUE),
+    `1st Qu._area` = quantile(area, 0.25, na.rm = TRUE),
+    Median_area = median(area, na.rm = TRUE),
+    Mean_area = mean(area, na.rm = TRUE),
+    `3rd Qu._area` = quantile(area, 0.75, na.rm = TRUE),
+    Max_area = max(area, na.rm = TRUE)
+  ) %>%
+  gather(key = "Statystyka", value = "Value") %>%
+  separate(Statystyka, into = c("Statystyka", "Variable"), sep = "_") %>%
+  spread(key = "Variable", value = "Value")
+
+num_summary$Statystyka <- factor(num_summary$Statystyka, levels = c("Min", "1st Qu.", "Median", "Mean", "3rd Qu.", "Max"))
+num_summary <- num_summary %>%
+  arrange(Statystyka)
+
+kable(num_summary, caption = "Statystyki opisowe dla zmiennych area i price") %>%
+  kable_styling(bootstrap_options = c("striped", "hover"))
+
+```
+
+```{r}
+ggplot(dataset, aes(x = area)) +
+  geom_histogram(binwidth = 500, fill = "pink", colour = "black") +
+  labs(title = "Rozkład zmiennej area",
+       x = "Powierzchnia",
+       y = "Częstość") +
+  geom_vline(aes(xintercept = num_summary$area[3]), color = "red", linetype = 1, size = 0.7) +
+  geom_vline(aes(xintercept = num_summary$area[4]), color = "red", linetype = 2, size = 0.7) +
+  scale_x_continuous(labels = scales::label_number(big.mark = " "))
+
+ggplot(dataset, aes(x = price)) +
+  geom_histogram(binwidth = 400000, fill = "lightblue", colour = "black") +
+  labs(title = "Rozkład zmiennej price",
+       x = "Cena",
+       y = "Częstość") +
+  geom_vline(aes(xintercept = num_summary$price[3]), color = "red", linetype = 1, size = 0.7) +
+  geom_vline(aes(xintercept = num_summary$price[4]), color = "red", linetype = 2, size = 0.7) +
+  scale_x_continuous(labels = scales::label_number(big.mark = " "))
+
+```
+
+Zmienna **area**:
+
+- Minimum = 1 650
+
+- Pierwszy Kwartyl = 3 600
+
+- Mediana = 4 600
+
+- Średnia = 5 150, średnia jest wyższa od mediany, co oznacza większą ilość obserwacji poniżej średniej.
+
+- Trzeci Kwartyl = 6 360, 75% obserwacji jest poniżej 6 360 stóp kwadratowych, stąd możemy przypuszczać asymetryczność rozkładu.
+
+- Maksimum = 16 200, najwyższa wartość znacznie odbiega od większości obserwacji.
+
+- Rozkład powierzchni nieruchomości jest lewostronnie asymetryczny.
+
+- Najwięcej nieruchomości znajduje się w okolicach 3 500 stóp kwadratowych. Nieruchomości o większych powierzchniach jest zauważalnie mniej.
+
+Zmienna **price**:
+
+- Minimum = 1 750 000
+
+- Pierwszy Kwartyl = 3 430 000
+
+- Mediana = 4 340 000
+
+- Średnia = 4 766 729, średnia jest wyższa od mediany, co oznacza większą ilość obserwacji poniżej średniej.
+
+- Trzeci Kwartyl = 5 740 000, 75% obserwacji jest poniżej 5 740 000 dolarów, stąd możemy przypuszczać asymetryczność rozkładu.
+
+- Maksimum = 13 300 000, najwyższa wartość odbiega od większości obserwacji.
+
+- Rozkład cen nieruchomości jest lewostronnie asymetryczny.
+
+- Najwięcej nieruchomości znajduje się w okolicach 3 500 000 dolarów.
+
+```{r}
+plot1 <- ggplot(dataset, aes(x = bedrooms)) +
+  geom_bar(fill = c("dodgerblue", "purple", "deeppink", "red", "orange", "yellow")) +
+  labs(title = "Rozkład zmiennej bedrooms",
+       x = "Liczba sypialni",
+       y = "Liczebność")
+
+plot2 <- ggplot(dataset, aes(x = bathrooms, fill = bathrooms)) +
+  geom_bar(fill = c("dodgerblue", "purple", "deeppink", "red")) +
+  labs(title = "Rozkład zmiennej bathrooms",
+       x = "Liczba łazienek",
+       y = "Liczebność")
+
+plot3 <- ggplot(dataset, aes(x = stories, fill = stories)) +
+  geom_bar(fill = c("dodgerblue", "purple", "deeppink", "red")) +
+  labs(title = "Rozkład zmiennej stories",
+       x = "Liczba pięter",
+       y = "Liczebność")
+
+plot4 <- ggplot(dataset, aes(x = mainroad, fill = mainroad)) +
+  geom_bar(fill = c("dodgerblue", "purple")) +
+  labs(title = "Rozkład zmiennej mainroad",
+       x = "Czy nieruchomość znajduje się przy głównej drodze",
+       y = "Liczebność")
+
+plot5 <- ggplot(dataset, aes(x = guestroom, fill = guestroom)) +
+  geom_bar(fill = c("dodgerblue", "purple")) +
+  labs(title = "Rozkład zmiennej guestroom",
+       x = "Czy jest pokój gościnny",
+       y = "Liczebność")
+
+plot6 <- ggplot(dataset, aes(x = basement, fill = basement)) +
+  geom_bar(fill = c("dodgerblue", "purple")) +
+  labs(title = "Rozkład zmiennej basement",
+       x = "Czy jest piwnica",
+       y = "Liczebność")
+
+plot7 <- ggplot(dataset, aes(x = hotwaterheating, fill = hotwaterheating)) +
+  geom_bar(fill = c("dodgerblue", "purple")) +
+  labs(title = "Rozkład zmiennej hotwaterheating",
+       x = "Czy jest ogrzewanie wody",
+       y = "Liczebność")
+
+plot8 <- ggplot(dataset, aes(x = airconditioning, fill = airconditioning)) +
+  geom_bar(fill = c("dodgerblue", "purple")) +
+  labs(title = "Rozkład zmiennej airconditioning",
+       x = "Czy jest klimatyzacja",
+       y = "Liczebność")
+
+plot9 <- ggplot(dataset, aes(x = parking, fill = parking)) +
+  geom_bar(fill = c("dodgerblue", "purple", "deeppink", "red")) +
+  labs(title = "Rozkład zmiennej parking",
+       x = "Liczba miejsc parkingowych",
+       y = "Liczebność")
+
+plot10 <- ggplot(dataset, aes(x = prefarea, fill = prefarea)) +
+  geom_bar(fill = c("dodgerblue", "purple")) +
+  labs(title = "Rozkład zmiennej prefarea",
+       x = "Czy nieruchomość znajduje się w preferowanym obszarze",
+       y = "Liczebność")
+
+plot11 <- ggplot(dataset, aes(x = furnishingstatus, fill = furnishingstatus)) +
+  geom_bar(fill = c("dodgerblue", "purple", "deeppink")) +
+  labs(title = "Rozkład zmiennej furnishingstatus",
+       x = "Status umeblowania",
+       y = "Liczebność")
+
+grid.arrange(plot1, plot2, plot3, plot4, ncol = 2)
+```
+
+```{r}
+grid.arrange(plot5, plot6, plot7, plot8, ncol = 2)
+```
+
+```{r}
+grid.arrange(plot9, plot10, plot11, ncol = 2)
+
+```
+
+- Najpopularniejsze są nieruchomości z 3 sypialniami.
+
+- Najwięcej nieruchomości ma 1 łazienkę.
+
+- Najwięcej nieruchomości ma 2 lub 1 piętro.
+
+- Większość nieruchomości znajduje się przy głównej drodze.
+
+- Większość nieruchomości nie ma pokoju gościnnego.
+
+- Większość nieruchomości nie ma piwnicy.
+
+- Większość nieruchomości nie ma ogrzewania wody.
+
+- Większość nieruchomości nie ma klimatyzacji.
+
+- Większość nieruchomości nie ma miejsca parkingowego.
+
+- Większość nieruchomości nie znajduje się w preferowanym obszarze.
+
+- Większość nieruchomości jest częściowo umeblowana.
+
+## Wykresy zależności
+
+```{r}
+library(ggcorrplot)
+
+dataset$mainroad <- ifelse(dataset$mainroad == "yes", 1,0)
+dataset$guestroom <- ifelse(dataset$guestroom == "yes", 1,0)
+dataset$basement <- ifelse(dataset$basement == "yes", 1,0)
+dataset$hotwaterheating <- ifelse(dataset$hotwaterheating == "yes", 1,0)
+dataset$airconditioning <- ifelse(dataset$airconditioning == "yes", 1,0)
+dataset$prefarea <- ifelse(dataset$prefarea == "yes", 1,0)
+
+```
+
+```{r}
+ggplot(dataset, aes(x = bedrooms, y = price, fill = bedrooms)) +
+  geom_boxplot() +
+  labs(title = "Cena a liczba sypialni",
+       x = "Liczba sypialni",
+       y = "Cena")
+```
+
+Możemy zauważyć obserwacje odstające. Większa ilość sypialni nie oznacza koniecznie wyższej ceny nieruchomości, co widać przy nieruchomościach z 6 sypialniami.
+
+```{r}
+ggplot(dataset, aes(x = bathrooms, y = price, fill = bathrooms)) +
+  geom_boxplot() +
+  labs(title = "Cena a liczba łazienek",
+       x = "Liczba łazienek",
+       y = "Cena")
+```
+
+Większa ilość łazienek może podwyższyć cenę nieruchomości.
+
+```{r}
+ggplot(dataset, aes(x = stories, y = price, fill = stories)) +
+  geom_boxplot() +
+  labs(title = "Cena a liczba pięter",
+       x = "Liczba pięter",
+       y = "Cena")
+```
+
+```{r}
+ggplot(dataset, aes(x = area, y = price)) +
+  geom_point() +
+  labs(title = "Cena a powierzchnia nieruchomości",
+       x = "Powierzchnia nieruchomości",
+       y = "Cena")
+```
+
+## Macierz korelacji
+
+```{r}
+dataset1 <- dataset
+
+dataset1[[3]] <- as.numeric(dataset[[3]])
+dataset1[[4]] <- as.numeric(dataset[[4]])
+dataset1[[5]] <- as.numeric(dataset[[5]])
+dataset1[[11]] <- as.numeric(dataset[[11]])
+dataset1[[13]] <- as.numeric(dataset[[13]])
+
+correlation_matrix <- cor(dataset1[,1:13], method = "spearman")
+
+ggcorrplot(correlation_matrix, method = "square")
+
+kable(round(correlation_matrix, 2)) %>%
+  kable_styling(bootstrap_options = c("striped", "hover"))
+```
+
+```{r}
+dataset1[,3:13] <- lapply(dataset1[,3:13], factor)
+
+set.seed(2024)
+```
+
+```{r}
+indexes_train <- sample(1:nrow(dataset1), size = nrow(dataset1)*0.8) 
+Train <- dataset1[indexes_train,]
+Test <- dataset1[-indexes_train,]
+```
+
+## Modele
+
+Podział zbioru na uczący (80%) i testowy (20%).
+
+```{r}
+columns <- sapply(Train, is.numeric)
+
+# Obliczanie średnich oraz odchyleń standardowych
+means <- apply(Train[, columns], 2, mean, na.rm = TRUE)
+sds <- apply(Train[, columns], 2, sd, na.rm = TRUE)
+
+# Normalizacja - funkcja
+normalization <- function(x, means, sds){
+  return((x - means) / sds)
+}
+
+# Zbiór treningowy normalizacja
+Train[, columns] <- mapply(normalization, 
+                           Train[, columns], means, sds)
+
+# Zbiór testowy normalizacja
+Test[, columns] <- mapply(normalization, 
+                           Test[, columns], means, sds)
+```
+
+```{r}
+library(rpart)
+library(caret)
+library(rpart.plot)
+library(randomForest)
+```
+
+### Regresja liniowa
+
+```{r}
+r_squared <- function(actuals, predictions) {
+  ss_res <- sum((actuals - predictions) ^ 2)
+  ss_tot <- sum((actuals - mean(actuals)) ^ 2)
+  1 - (ss_res / ss_tot)
+}
+
+train_model <- lm(price ~ ., data = Train[,-4])
+
+# Przewidywanie na zbiorze treningowym
+lm_train_predictions <- predict(train_model, Train)
+
+# Przewidywanie na zbiorze testowym
+lm_test_predictions <- predict(train_model, Test)
+
+# Ocena modelu na zbiorze treningowym
+train_actuals <- Train$price
+train_mse <- mean((lm_train_predictions - train_actuals)^2)
+cat("Train MSE:", round(train_mse, 3), "\n")
+
+# Współczynnik determinacji (R²) dla zbioru treningowego
+lm_train_r_squared <- r_squared(train_actuals, lm_train_predictions)
+cat("Train R-squared:", round(lm_train_r_squared, 3), "\n")
+
+# Ocena modelu na zbiorze testowym
+test_actuals <- Test$price
+test_mse <- mean((lm_test_predictions - test_actuals)^2)
+cat("Test MSE:", round(test_mse, 3), "\n")
+
+lm_test_r_squared <- r_squared(test_actuals, lm_test_predictions)
+cat("Test R-squared:", round(lm_test_r_squared, 3))
+```
+
+### Random forest 1
+
+```{r}
+rf_model <- randomForest(price ~ ., data = Train, importance = TRUE, ntree = 500)
+
+# Przewidywanie na zbiorze treningowym
+rf_train_predictions <- predict(rf_model, Train)
+
+# Przewidywanie na zbiorze testowym
+rf_test_predictions <- predict(rf_model, Test)
+
+train_actuals <- Train$price
+train_mse <- mean((rf_train_predictions - train_actuals)^2)
+cat("Model osiąga wartości:", "\n")
+cat("Train MSE:", round(train_mse, 3), "\n")
+
+# Współczynnik determinacji (R²) dla zbioru treningowego
+rf_train_r_squared <- r_squared(train_actuals, rf_train_predictions)
+cat("Train R-squared:", round(rf_train_r_squared, 3), "\n")
+
+# Ocena modelu na zbiorze testowym
+actuals <- Test$price
+mse <- mean((rf_test_predictions - actuals)^2)
+cat("Test MSE:", round(mse, 3), "\n")
+
+# Współczynnik determinacji (R²) dla zbioru testowego
+rf_r_squared <- r_squared(actuals, rf_test_predictions)
+cat("Test R-squared:", round(rf_r_squared, 3))
+```
+
+### Random forest 2
+
+```{r}
+rf_model <- randomForest(price ~ ., data = Train, importance = TRUE, ntree = 700, mtry = 4, max_depth = 6)
+
+# Przewidywanie na zbiorze treningowym
+rf_train_predictions <- predict(rf_model, Train)
+
+# Przewidywanie na zbiorze testowym
+rf_test_predictions <- predict(rf_model, Test)
+
+# Ocena modelu na zbiorze treningowym
+train_actuals <- Train$price
+train_mse <- mean((rf_train_predictions - train_actuals)^2)
+cat("Model osiąga wartości:", "\n")
+cat("Train MSE:", round(train_mse, 3), "\n")
+
+# Współczynnik determinacji (R²) dla zbioru treningowego
+rf_train_r_squared <- r_squared(train_actuals, rf_train_predictions)
+cat("Train R-squared:", round(rf_train_r_squared, 3), "\n")
+
+# Ocena modelu na zbiorze testowym
+test_actuals <- Test$price
+test_mse <- mean((rf_test_predictions - test_actuals)^2)
+cat("Test MSE:", round(test_mse, 3), "\n")
+
+# Współczynnik determinacji (R²) dla zbioru testowego
+rf_test_r_squared <- r_squared(test_actuals, rf_test_predictions)
+cat("Test R-squared:", round(rf_test_r_squared, 3))
+```
+
+### SVR
+
+```{r}
+library(e1071)
+```
+
+```{r}
+svr_model <- svm(price ~ ., data = Train, type = "eps-regression")
+
+# Podsumowanie modelu
+summary(svr_model)
+
+# Przewidywanie na zbiorze treningowym
+svr_train_predictions <- predict(svr_model, Train)
+
+# Przewidywanie na zbiorze testowym
+svr_test_predictions <- predict(svr_model, Test)
+
+# Odwrotna transformacja skalowania dla zbioru treningowego
+svr_train_predictions <- svr_train_predictions * attr(Train, "scaled:scale")["price"] + attr(Train, "scaled:center")["price"]
+
+# Ocena modelu na zbiorze treningowym
+train_actuals <- Train$price
+train_mse <- mean((svr_train_predictions - train_actuals)^2)
+cat("Model osiąga wartości:", "\n")
+cat("Train MSE:", round(train_mse, 3), "\n")
+
+# Współczynnik determinacji (R²) dla zbioru treningowego
+svr_train_r_squared <- r_squared(train_actuals, svr_train_predictions)
+cat("Train R-squared:", round(svr_train_r_squared, 3), "\n")
+
+# Odwrotna transformacja skalowania dla zbioru testowego
+svr_test_predictions <- svr_test_predictions * attr(Train, "scaled:scale")["price"] + attr(Train, "scaled:center")["price"]
+
+# Ocena modelu na zbiorze testowym
+test_actuals <- Test$price
+test_mse <- mean((svr_test_predictions - test_actuals)^2)
+cat("Test MSE:", round(test_mse, 3), "\n")
+
+# Współczynnik determinacji (R²) dla zbioru testowego
+svr_test_r_squared <- r_squared(test_actuals, svr_test_predictions)
+cat("Test R-squared:", round(svr_test_r_squared, 3))
+```
+
+Najlepszy jest Random forest 1.
